@@ -9,6 +9,7 @@ import {
   logActivityToSupabase,
   updateGuestCheckInInSupabase,
   upsertSingleGuestToSupabase,
+  deleteGuestFromSupabase,
   fetchGuestsFromSupabase,
   isSupabaseConfigured,
 } from './supabase';
@@ -231,14 +232,26 @@ export function submitGuestSelfRSVP(data: {
   if (targetIndex >= 0) {
     // Update existing record
     const existing = guests[targetIndex];
+    const isPendingSingleUseToken =
+      existing.inviteCode?.startsWith('pass_') && existing.rsvpStatus === 'pending';
+    const nextConfirmedHeadcount =
+      data.rsvpStatus === 'accepted'
+        ? isPendingSingleUseToken
+          ? 1
+          : data.confirmedHeadcount
+        : 0;
+    const nextPartySize = isPendingSingleUseToken
+      ? 1
+      : Math.max(existing.partySize, nextConfirmedHeadcount);
+
     finalGuest = {
       ...existing,
       name: data.name.trim(),
       email: data.email.trim(),
       phone: data.phone?.trim() || existing.phone,
       rsvpStatus: data.rsvpStatus,
-      confirmedHeadcount: data.rsvpStatus === 'accepted' ? data.confirmedHeadcount : 0,
-      partySize: Math.max(existing.partySize, data.confirmedHeadcount),
+      confirmedHeadcount: nextConfirmedHeadcount,
+      partySize: nextPartySize,
       plusOneName: data.plusOneName?.trim() || undefined,
       dietaryRequirements: data.dietaryRequirements?.trim() || 'None',
       songRequest: data.songRequest?.trim() || existing.songRequest,
@@ -500,7 +513,7 @@ export function addGuest(newGuest: Omit<Guest, 'id' | 'ticketCode' | 'checkInSta
 /**
  * Generate a single-use token invite for an individual guest from Admin Dashboard.
  * Admin does NOT need to enter the guest's name upfront.
- * The recipient enters their own name and answers RSVP questions (Max 2 guests).
+ * The recipient enters their own name and answers RSVP questions (1 guest).
  * Once submitted, this link/token is permanently locked against reuse or forwarding.
  */
 export function generateSingleUseIndividualToken(): { guest: Guest; url: string } {
@@ -515,7 +528,7 @@ export function generateSingleUseIndividualToken(): { guest: Guest; url: string 
     email: '',
     inviteCode: token,
     ticketCode,
-    partySize: 2, // Maximum 2 guests allowed for individual links
+    partySize: 1, // Single-use link registers 1 guest
     confirmedHeadcount: 0,
     rsvpStatus: 'pending',
     dietaryRequirements: 'None',
@@ -531,12 +544,109 @@ export function generateSingleUseIndividualToken(): { guest: Guest; url: string 
   logActivity({
     type: 'rsvp_updated',
     guestName: 'Single-Use Pass Token',
-    details: `Generated fresh single-use individual RSVP link (Token: ${token}, Max 2 Guests)`,
+    details: `Generated fresh single-use individual RSVP link (Token: ${token}, 1 Guest)`,
     severity: 'info',
   });
 
   const url = `${window.location.origin}${window.location.pathname}?token=${token}`;
   return { guest, url };
+}
+
+/**
+ * Update an existing guest record from the Admin Dashboard and persist to Supabase.
+ */
+export async function updateGuestRecord(
+  guestId: string,
+  updates: Partial<Guest>
+): Promise<Guest | null> {
+  let guests = getGuests();
+  let idx = guests.findIndex((g) => g.id === guestId);
+
+  if (idx === -1 && isSupabaseConfigured()) {
+    const cloudGuests = await fetchGuestsFromSupabase();
+    if (cloudGuests !== null) {
+      guests = cloudGuests;
+      idx = guests.findIndex((g) => g.id === guestId);
+    }
+  }
+  if (idx === -1) return null;
+
+  const current = guests[idx];
+  const nextStatus = updates.rsvpStatus ?? current.rsvpStatus;
+  const nextPartySize = Math.max(1, updates.partySize ?? current.partySize ?? 1);
+  const nextConfirmed =
+    nextStatus === 'accepted'
+      ? Math.max(1, updates.confirmedHeadcount ?? current.confirmedHeadcount ?? 1)
+      : 0;
+
+  const updatedGuest: Guest = {
+    ...current,
+    ...updates,
+    name: (updates.name ?? current.name).trim(),
+    email: (updates.email ?? current.email).trim(),
+    phone: updates.phone !== undefined ? updates.phone.trim() || undefined : current.phone,
+    plusOneName: updates.plusOneName !== undefined ? updates.plusOneName.trim() || undefined : current.plusOneName,
+    dietaryRequirements: (updates.dietaryRequirements ?? current.dietaryRequirements).trim() || 'None',
+    songRequest: updates.songRequest !== undefined ? updates.songRequest.trim() || undefined : current.songRequest,
+    notes: updates.notes !== undefined ? updates.notes.trim() || undefined : current.notes,
+    rsvpStatus: nextStatus,
+    partySize: Math.max(nextPartySize, nextConfirmed),
+    confirmedHeadcount: nextConfirmed,
+  };
+
+  guests[idx] = updatedGuest;
+  saveGuests(guests);
+
+  const deviceGuest = getDeviceRegisteredGuest();
+  if (deviceGuest && deviceGuest.id === guestId) {
+    setDeviceRegisteredGuest(updatedGuest);
+  }
+
+  await upsertSingleGuestToSupabase(updatedGuest);
+
+  logActivity({
+    type: 'rsvp_updated',
+    guestName: updatedGuest.name || 'Unnamed Guest',
+    details: `Guest record updated via Admin Console (${updatedGuest.rsvpStatus.toUpperCase()}, ${updatedGuest.confirmedHeadcount} of ${updatedGuest.partySize} seats)`,
+    severity: 'info',
+  });
+
+  return updatedGuest;
+}
+
+/**
+ * Permanently delete a guest record from local storage and Supabase.
+ */
+export async function deleteGuestRecord(guestId: string): Promise<boolean> {
+  let guests = getGuests();
+  let target = guests.find((g) => g.id === guestId);
+
+  if (!target && isSupabaseConfigured()) {
+    const cloudGuests = await fetchGuestsFromSupabase();
+    if (cloudGuests !== null) {
+      guests = cloudGuests;
+      target = guests.find((g) => g.id === guestId);
+    }
+  }
+
+  const remaining = guests.filter((g) => g.id !== guestId);
+  saveGuests(remaining);
+
+  const deviceGuest = getDeviceRegisteredGuest();
+  if (deviceGuest && deviceGuest.id === guestId) {
+    setDeviceRegisteredGuest(null);
+  }
+
+  const cloudDeleted = await deleteGuestFromSupabase(guestId);
+
+  logActivity({
+    type: 'rsvp_updated',
+    guestName: target?.name || 'Single-Use Pass Token',
+    details: `Guest record deleted via Admin Console (Pass Code ${target?.ticketCode || guestId})`,
+    severity: 'warning',
+  });
+
+  return cloudDeleted || !isSupabaseConfigured();
 }
 
 export async function resetDemoData() {

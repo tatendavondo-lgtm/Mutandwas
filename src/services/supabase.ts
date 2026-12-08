@@ -182,7 +182,8 @@ export async function fetchActivityLogsFromSupabase(): Promise<ActivityLogItem[]
 
 // Real-time live synchronization for multi-device check-in
 export function subscribeToGuestsRealtime(
-  onGuestUpdated: (updatedGuest: Guest) => void
+  onGuestUpdated: (updatedGuest: Guest) => void,
+  onGuestDeleted?: (deletedGuestId: string) => void
 ): (() => void) | null {
   const client = getSupabaseClient();
   if (!client) return null;
@@ -194,6 +195,13 @@ export function subscribeToGuestsRealtime(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'guests' },
         (payload) => {
+          if (payload.eventType === 'DELETE') {
+            const deletedId = (payload.old as any)?.id;
+            if (deletedId && onGuestDeleted) {
+              onGuestDeleted(deletedId);
+            }
+            return;
+          }
           if (payload.new && (payload.new as any).id) {
             const guest = mapRowToGuest(payload.new);
             onGuestUpdated(guest);
@@ -328,7 +336,7 @@ export async function syncGuestsToSupabase(guests: Guest[]) {
   }
 }
 
-// Single-guest upsert (for individual RSVP submissions or adding a guest)
+// Single-guest upsert (for individual RSVP submissions, adding, or editing a guest)
 export async function upsertSingleGuestToSupabase(guest: Guest): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client) return false;
@@ -344,6 +352,28 @@ export async function upsertSingleGuestToSupabase(guest: Guest): Promise<boolean
     return true;
   } catch (err) {
     console.warn('Supabase single guest upsert exception:', err);
+    return false;
+  } finally {
+    activeWriteCount = Math.max(0, activeWriteCount - 1);
+    lastWriteCompletedAt = Date.now();
+  }
+}
+
+// Single-guest delete in Supabase
+export async function deleteGuestFromSupabase(guestId: string): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  activeWriteCount++;
+  try {
+    const { error } = await client.from('guests').delete().eq('id', guestId);
+    if (error) {
+      console.warn('Supabase single guest delete error:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Supabase single guest delete exception:', err);
     return false;
   } finally {
     activeWriteCount = Math.max(0, activeWriteCount - 1);

@@ -196,26 +196,50 @@ export default function App() {
 
     // Supabase realtime subscription for cross-device sync (NEVER re-upserts back to Supabase!)
     const unsubscribeSupabaseGuests = isSupabaseConfigured()
-      ? subscribeToGuestsRealtime((updatedGuest) => {
-          setAllGuests((prev) => {
-            const next = [...prev];
-            const idx = next.findIndex((g) => g.id === updatedGuest.id);
-            if (idx >= 0) {
-              next[idx] = updatedGuest;
-            } else {
-              next.push(updatedGuest);
-            }
-            try {
-              localStorage.setItem(STORAGE_KEYS.GUESTS, JSON.stringify(next));
-            } catch {
-              // ignore
-            }
-            return next;
-          });
-          setActiveGuest((prev) =>
-            prev && prev.id === updatedGuest.id ? updatedGuest : prev
-          );
-        })
+      ? subscribeToGuestsRealtime(
+          (updatedGuest) => {
+            setAllGuests((prev) => {
+              const next = [...prev];
+              const idx = next.findIndex((g) => g.id === updatedGuest.id);
+              if (idx >= 0) {
+                next[idx] = updatedGuest;
+              } else {
+                next.push(updatedGuest);
+              }
+              try {
+                localStorage.setItem(STORAGE_KEYS.GUESTS, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+            setActiveGuest((prev) => {
+              if (prev && prev.id === updatedGuest.id) {
+                setDeviceRegisteredGuest(updatedGuest);
+                return updatedGuest;
+              }
+              return prev;
+            });
+          },
+          (deletedGuestId) => {
+            setAllGuests((prev) => {
+              const next = prev.filter((g) => g.id !== deletedGuestId);
+              try {
+                localStorage.setItem(STORAGE_KEYS.GUESTS, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+            setActiveGuest((prev) => {
+              if (prev && prev.id === deletedGuestId) {
+                setDeviceRegisteredGuest(null);
+                return null;
+              }
+              return prev;
+            });
+          }
+        )
       : null;
 
     const unsubscribeSupabaseLogs = isSupabaseConfigured()

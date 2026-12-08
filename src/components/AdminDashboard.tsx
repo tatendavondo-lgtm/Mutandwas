@@ -5,6 +5,7 @@ import {
   exportGuestsToCSV,
   resetDemoData,
   generateSingleUseIndividualToken,
+  deleteGuestRecord,
 } from '../services/weddingStorage';
 import {
   isSupabaseConfigured,
@@ -13,6 +14,7 @@ import {
   syncGuestsToSupabase,
 } from '../services/supabase';
 import { AddGuestModal } from './AddGuestModal';
+import { EditGuestModal } from './EditGuestModal';
 
 interface AdminDashboardProps {
   config: WeddingConfig;
@@ -41,6 +43,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Modals & Tabs
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingGuest, setEditingGuest] = useState<Guest | null>(null);
+  const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'roster' | 'supabase' | 'activity' | 'design'>('roster');
   const [copiedGuestId, setCopiedGuestId] = useState<string | null>(null);
 
@@ -129,6 +133,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleToggleCheckIn = async (guestId: string) => {
     await toggleGuestCheckIn(guestId, 'Admin Console Override');
     onRefreshData();
+  };
+
+  const handleDeleteGuest = async (guest: Guest) => {
+    const label = guest.name || `token ${guest.inviteCode}`;
+    if (!confirm(`Permanently delete "${label}" (Pass ${guest.ticketCode}) from the guest list and Supabase?`)) {
+      return;
+    }
+    setDeletingGuestId(guest.id);
+    try {
+      await deleteGuestRecord(guest.id);
+      onRefreshData();
+    } finally {
+      setDeletingGuestId(null);
+    }
   };
 
   const handleGenerateAndCopyNewToken = () => {
@@ -585,7 +603,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {/* Headcount */}
                           <td className="py-3 px-3">
                             <span className="font-mono text-stone-900 font-bold tabular-nums">
-                              {guest.confirmedHeadcount || (guest.rsvpStatus === 'declined' ? 0 : guest.partySize)}
+                              {guest.rsvpStatus === 'accepted' ? (guest.confirmedHeadcount || guest.partySize || 1) : 0}
                             </span>
                             <span className="text-stone-600 text-[11px]"> of {guest.partySize}</span>
                           </td>
@@ -622,7 +640,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           {/* Action Buttons */}
                           <td className="py-3 px-4 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
                               <button
                                 onClick={() => handleToggleCheckIn(guest.id)}
                                 title={isCheckedIn ? 'Undo check-in' : 'Mark as checked in'}
@@ -659,6 +677,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   : guest.rsvpStatus !== 'pending'
                                   ? 'Used Link'
                                   : 'Copy Token Link'}
+                              </button>
+
+                              <button
+                                onClick={() => setEditingGuest(guest)}
+                                title="Edit guest details, RSVP status, or seat count"
+                                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 rounded text-[11px] font-semibold transition-colors cursor-pointer"
+                              >
+                                Edit
+                              </button>
+
+                              <button
+                                onClick={() => handleDeleteGuest(guest)}
+                                disabled={deletingGuestId === guest.id}
+                                title="Delete guest from roster and Supabase"
+                                className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-300 text-rose-700 rounded text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingGuestId === guest.id ? '...' : 'Delete'}
                               </button>
                             </div>
                           </td>
@@ -1119,6 +1154,19 @@ CREATE POLICY "Allow public all" ON public.guests FOR ALL USING (true);`;
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         onGuestAdded={() => {
+          onRefreshData();
+        }}
+      />
+
+      <EditGuestModal
+        guest={editingGuest}
+        allGuests={allGuests}
+        isOpen={Boolean(editingGuest)}
+        onClose={() => setEditingGuest(null)}
+        onGuestUpdated={() => {
+          onRefreshData();
+        }}
+        onGuestDeleted={() => {
           onRefreshData();
         }}
       />

@@ -110,14 +110,19 @@ export const RSVPModal: React.FC<RSVPModalProps> = ({
 
       // Save to database & persistent storage directly
       const fallbackEmail = `${name.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'guest'}@rsvp.wedding`;
+      const isPendingSingleUseToken = Boolean(
+        guest?.inviteCode?.startsWith('pass_') && guest?.rsvpStatus === 'pending'
+      );
+      const effectivePartySize = isPendingSingleUseToken ? 1 : (guest?.partySize || 1);
+
       const savedGuest = submitGuestSelfRSVP({
         existingId: guest?.id,
         name: name.trim(),
         email: guest?.email || fallbackEmail,
         phone: phone.trim(),
         rsvpStatus,
-        partySize: guest?.partySize || 1,
-        confirmedHeadcount: rsvpStatus === 'accepted' ? (guest?.partySize || 1) : 0,
+        partySize: effectivePartySize,
+        confirmedHeadcount: rsvpStatus === 'accepted' ? effectivePartySize : 0,
         dietaryRequirements: dietary.trim() || 'None',
         songRequest: songRequest.trim(),
         notes: notes.trim(),
